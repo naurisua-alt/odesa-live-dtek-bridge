@@ -24,7 +24,9 @@ export async function lookupDtek(street,house,request=fetch){
   const match=Object.entries(answer.data).find(([key])=>clean(key).toLocaleLowerCase('uk')===house.toLocaleLowerCase('uk'));
   if(!match)return {status:'not_found'};
   const groups=match[1]?.sub_type_reason?.filter(group)||[];
-  return {status:groups.length?'available':'unknown',groups:[...new Set(groups)].slice(0,6),checkedAt:new Date().toISOString(),source:SOURCE};
+  const reason=clean(match[1]?.sub_type).slice(0,160),started=clean(match[1]?.start_date),estimated=clean(match[1]?.end_date);
+  const outage=reason&&/^\d{2}:\d{2} \d{2}\.\d{2}\.\d{4}$/.test(started)?{status:'reported_outage',reason,startedAt:started,estimatedUntil:/^\d{2}:\d{2} \d{2}\.\d{2}\.\d{4}$/.test(estimated)?estimated:null}:{status:'reported_ok'};
+  return {status:groups.length?'available':'unknown',groups:[...new Set(groups)].slice(0,6),outage,checkedAt:new Date().toISOString(),source:SOURCE};
  }catch{return {status:'unavailable'}}
 }
 
