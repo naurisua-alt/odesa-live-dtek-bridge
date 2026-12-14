@@ -1,0 +1,20 @@
+name: Civil notice parser checks
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test alerts.test.mjs
+      - name: Check public municipal preview structure
+        continue-on-error: true
+        run: |
+          node --input-type=module -e 'import {readAlerts} from "./alerts.mjs"; const d=await readAlerts(); console.log(JSON.stringify(d.channels.map(({channel,status,diagnostic})=>({channel,status,diagnostic})))); if(!d.channels.some(c=>c.status==="available")) process.exitCode=1;'

@@ -7,7 +7,7 @@ const limit=new Map();
 let daily={at:Date.now(),count:0};
 let alertCache={at:0,value:null,pending:null};
 async function cachedAlerts(){
-  if(alertCache.value&&Date.now()-alertCache.at<60000)return alertCache.value;
+  if(alertCache.value&&Date.now()-alertCache.at<30000)return alertCache.value;
   if(!alertCache.pending)alertCache.pending=readAlerts().then(value=>{alertCache={at:Date.now(),value,pending:null};return value}).catch(()=>{alertCache.pending=null;return {status:'unavailable',checkedAt:new Date().toISOString(),channels:[]}});
   return alertCache.pending;
 }
