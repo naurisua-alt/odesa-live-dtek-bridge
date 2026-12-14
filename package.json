@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "name": "odesa-live-dtek-bridge",
+  "engines": {
+    "node": ">=22"
+  },
+  "type": "module",
+  "scripts": {
+    "start": "node dtek-lookup.mjs"
+  }
+}

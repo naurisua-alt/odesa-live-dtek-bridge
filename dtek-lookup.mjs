@@ -1,0 +1,45 @@
+import {createServer} from 'node:http';
+import {SOURCE} from './dtek-public.mjs';
+
+const allowedOrigin='https://odesa-live.web.app';
+const limit=new Map();
+let daily={at:Date.now(),count:0};
+const clean=s=>String(s??'').normalize('NFKC').trim().replace(/\s+/g,' ').slice(0,120);
+const group=s=>/^GPV(?:[1-9]|1[0-2])\.[1-9]$/.test(s);
+function token(html){return html.match(/<meta name="csrf-token" content="([^"]+)"/i)?.[1]||null}
+export async function lookupDtek(street,house,request=fetch){
+ street=clean(street);house=clean(house);
+ if(!street||!house||street.length<4||house.length>25||!/^[-\p{L}\p{N} .,/]+$/u.test(street+house))return {status:'invalid'};
+ try{
+  const page=await request(SOURCE,{redirect:'error',signal:AbortSignal.timeout(12000),headers:{Accept:'text/html','User-Agent':'OdesaLive/0.8 (address schedule reader)'}});
+  if(!page.ok)throw Error('page_'+page.status);
+  const html=await page.text(),csrf=token(html);if(!csrf||html.length>2e6)throw Error('page_contract');
+  const cookies=page.headers.getSetCookie().map(v=>v.split(';')[0]).join('; ');
+  const entries=[['city','м. Одеса'],['street',street],['house_num','']];
+  const body=new URLSearchParams({method:'getHomeNum','_csrf-dtek-oem':csrf});
+  entries.forEach(([name,value],i)=>{body.set(`data[${i}][name]`,name);body.set(`data[${i}][value]`,value)});
+  const reply=await request('https://www.dtek-oem.com.ua/ua/ajax',{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),headers:{Accept:'application/json','Content-Type':'application/x-www-form-urlencoded; charset=UTF-8','X-CSRF-Token':csrf,'X-Requested-With':'XMLHttpRequest',Cookie:cookies,Referer:SOURCE,'User-Agent':'OdesaLive/0.8 (address schedule reader)'},body});
+  if(!reply.ok)throw Error('lookup_'+reply.status);
+  const answer=await reply.json();if(answer.result!==true||!answer.data||typeof answer.data!=='object')throw Error('lookup_contract');
+  const match=Object.entries(answer.data).find(([key])=>clean(key).toLocaleLowerCase('uk')===house.toLocaleLowerCase('uk'));
+  if(!match)return {status:'not_found'};
+  const groups=match[1]?.sub_type_reason?.filter(group)||[];
+  return {status:groups.length?'available':'unknown',groups:[...new Set(groups)].slice(0,6),checkedAt:new Date().toISOString(),source:SOURCE};
+ }catch{return {status:'unavailable'}}
+}
+
+if(process.argv[1]&&import.meta.url.endsWith(process.argv[1].replaceAll('\\','/'))){
+ const port=Number(process.env.PORT||8789);
+ createServer(async(req,res)=>{
+  const send=(code,value)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':allowedOrigin,'Vary':'Origin','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value))};
+  if(req.method==='GET'&&req.url==='/health')return send(200,{status:'ok'});
+  if(req.headers.origin!==allowedOrigin)return send(403,{status:'forbidden'});
+  if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'});return res.end()}
+  if(req.method!=='POST'||req.url!=='/lookup')return send(404,{status:'not_found'});
+  const ip=req.socket.remoteAddress||'unknown',now=Date.now(),v=limit.get(ip)||{count:0,at:now};if(now-v.at>3600000){v.count=0;v.at=now}if(++v.count>30)return send(429,{status:'rate_limited'});limit.set(ip,v);
+  if(now-daily.at>86400000)daily={at:now,count:0};if(++daily.count>120)return send(429,{status:'daily_limit'});
+  let text='';for await(const chunk of req){text+=chunk;if(text.length>500)return send(413,{status:'too_large'})}
+  let input;try{input=JSON.parse(text)}catch{return send(400,{status:'invalid'})}
+  return send(200,await lookupDtek(input.street,input.house));
+ }).listen(port,'0.0.0.0',()=>console.log('DTEK address lookup listening on '+port));
+}
