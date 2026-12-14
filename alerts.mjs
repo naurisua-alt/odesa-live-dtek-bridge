@@ -1,4 +1,5 @@
-const CHANNELS=['odesacityofficial','air_alert_ua','trevoga_odessa_noviny'];
+const CHANNELS=['odesacityofficial','air_alert_ua','trevoga_odessa_noviny','kpszsu','odessa_hello','eRadarrua','mediapivden','AerisRimor','ewayod'];
+const LOCAL=new Set(['odesacityofficial','trevoga_odessa_noviny','odessa_hello','mediapivden','AerisRimor','ewayod']);
 const decode=text=>text.replace(/<[^>]*>/g,' ').replace(/&nbsp;|&#160;/g,' ').replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/\s+/g,' ').trim();
 
 export function parseChannel(html,channel,checkedAt=new Date().toISOString()){
@@ -11,10 +12,13 @@ export function parseChannel(html,channel,checkedAt=new Date().toISOString()){
     const at=post.match(/<time datetime="([^"]+)"/)?.[1];
     if(!id||!raw||!at||!Number.isFinite(Date.parse(at)))continue;
     const text=decode(raw);
-    if(!/Одеський район|Одеська область|Одеса|Odesa/i.test(text))continue;
+    if(!LOCAL.has(channel)&&!/Одеський район|Одеська область|Одеса|Одещин|Odesa/i.test(text))continue;
     let kind=null;
-    if(/відбій.{0,40}тривог/i.test(text))kind='clear';
-    else if(/повітряна тривога|тривога в Одеськ/i.test(text))kind='alert';
+    if(channel==='ewayod'){
+      if(/трамва|тролейбус|затримк|маршрут/i.test(text))kind='transport';
+    }else if(/відбій|отбой/i.test(text))kind='clear';
+    else if(/повітряна тривога|тривога в Одеськ|^.{0,5}тривога[,! ]/i.test(text))kind='alert';
+    else if(/шахед|бпла|дрон|ракет|КАБ|летить|летит|удар|загроз/i.test(text))kind='threat';
     if(!kind)continue;
     events.push({kind,level:kind==='alert'?(text.includes('🔴')||/червоний рівень/i.test(text)?'red':text.includes('🟡')||/жовтий рівень/i.test(text)?'yellow':null):null,at:new Date(at).toISOString(),text:text.slice(0,180),id});
   }
