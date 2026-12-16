@@ -1,5 +1,5 @@
 import {createServer} from 'node:http';
-import {SOURCE} from './dtek-public.mjs';
+import {SOURCE, readDtekGroups} from './dtek-public.mjs';
 import {readAlerts} from './alerts.mjs';
 import {readOfficialAlert, officialActionIndex, officialAreas, officialHistory, isOfficialArea} from './official-alert.mjs';
 import {createAlertWebhook} from './alert-webhook.mjs';
@@ -86,6 +86,7 @@ if(process.argv[1]&&import.meta.url.endsWith(process.argv[1].replaceAll('\\','/'
   }
   if(req.headers.origin!==allowedOrigin)return send(403,{status:'forbidden'});
   if(req.method==='GET'&&req.url==='/official-alert')return send(200,await cachedOfficialAlert());
+  if(req.method==='GET'&&req.url==='/dtek-groups')return send(200,await cachedData('power-groups',120000,()=>readDtekGroups()));
   if(req.method==='GET'&&req.url==='/official-alert/status')return send(200,{lastActionIndex:await cachedData('index',15000,()=>officialActionIndex(officialToken))});
   if(req.method==='GET'&&req.url==='/official-alert/regions')return send(200,{areas:await cachedData('regions',86400000,()=>officialAreas(officialToken))});
   if(req.method==='GET'&&/^\/official-alert\/(?:history\?|region\?)/.test(req.url)){
