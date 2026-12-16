@@ -1,6 +1,7 @@
 import {createServer} from 'node:http';
 import {SOURCE} from './dtek-public.mjs';
 import {readAlerts} from './alerts.mjs';
+import {readOfficialAlert} from './official-alert.mjs';
 
 const allowedOrigin='https://odesa-live.web.app';
 const limit=new Map();
@@ -10,6 +11,17 @@ async function cachedAlerts(){
   if(alertCache.value&&Date.now()-alertCache.at<30000)return alertCache.value;
   if(!alertCache.pending)alertCache.pending=readAlerts().then(value=>{alertCache={at:Date.now(),value,pending:null};return value}).catch(()=>{alertCache.pending=null;return {status:'unavailable',checkedAt:new Date().toISOString(),channels:[]}});
   return alertCache.pending;
+}
+let officialCache = {at: 0, value: null, pending: null};
+async function cachedOfficialAlert() {
+  if (officialCache.value && Date.now() - officialCache.at < 30000) return officialCache.value;
+  if (!officialCache.pending) {
+    officialCache.pending = readOfficialAlert(process.env.UKRAINE_ALARM_TOKEN).then(value => {
+      officialCache = {at: Date.now(), value, pending: null};
+      return value;
+    });
+  }
+  return officialCache.pending;
 }
 const clean=s=>String(s??'').normalize('NFKC').trim().replace(/\s+/g,' ').slice(0,120);
 const group=s=>/^GPV(?:[1-9]|1[0-2])\.[1-9]$/.test(s);
@@ -43,6 +55,7 @@ if(process.argv[1]&&import.meta.url.endsWith(process.argv[1].replaceAll('\\','/'
   const send=(code,value)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':allowedOrigin,'Vary':'Origin','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value))};
   if(req.method==='GET'&&req.url==='/health')return send(200,{status:'ok'});
   if(req.headers.origin!==allowedOrigin)return send(403,{status:'forbidden'});
+  if(req.method==='GET'&&req.url==='/official-alert')return send(200,await cachedOfficialAlert());
   if(req.method==='GET'&&req.url==='/alerts')return send(200,await cachedAlerts());
   if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'});return res.end()}
   if(req.method!=='POST'||req.url!=='/lookup')return send(404,{status:'not_found'});
