@@ -1,7 +1,8 @@
 import {createServer} from 'node:http';
 import {SOURCE} from './dtek-public.mjs';
 import {readAlerts} from './alerts.mjs';
-import {readOfficialAlert} from './official-alert.mjs';
+import {readOfficialAlert, officialActionIndex, officialAreas, officialHistory, isOfficialArea} from './official-alert.mjs';
+import {createAlertWebhook} from './alert-webhook.mjs';
 
 const allowedOrigin='https://odesa-live.web.app';
 const limit=new Map();
@@ -13,15 +14,40 @@ async function cachedAlerts(){
   return alertCache.pending;
 }
 let officialCache = {at: 0, value: null, pending: null};
+const officialToken=process.env.UKRAINE_ALARM_TOKEN;
+const recentEvents=new Map();
+let alertVersion=0;
+const receiveWebhook=createAlertWebhook(event=>{
+  const previous=recentEvents.get(event.id);
+  if(previous&&previous.created>=event.created)return;
+  recentEvents.set(event.id,event);
+  alertVersion++;
+  officialCache.at=0;
+});
 async function cachedOfficialAlert() {
   if (officialCache.value && Date.now() - officialCache.at < 30000) return officialCache.value;
   if (!officialCache.pending) {
-    officialCache.pending = readOfficialAlert(process.env.UKRAINE_ALARM_TOKEN).then(value => {
-      officialCache = {at: Date.now(), value, pending: null};
+    const version=alertVersion;
+    officialCache.pending = readOfficialAlert(officialToken).then(payload => {
+      const recent=[...recentEvents.values()].filter(event=>Date.now()-event.created<180000);
+      const value={...payload,clears:recent.filter(event=>event.cleared&&!payload.activeAreaIds.includes(event.id)).map(event=>({id:event.id,at:new Date(event.created).toISOString()}))};
+      officialCache = {at: version===alertVersion?Date.now():0, value, pending: null};
       return value;
     });
   }
   return officialCache.pending;
+}
+const dataCache=new Map();
+async function cachedData(key,ttl,load) {
+  const prior=dataCache.get(key);
+  if(prior&&Date.now()<prior.until)return prior.value;
+  if(dataCache.size>=200&&!prior)dataCache.delete(dataCache.keys().next().value);
+  const value=load();
+  const entry={until:Date.now()+ttl,value};
+  dataCache.set(key,entry);
+  const result=await value;
+  if((!result||result.status==='unavailable'||result.status==='unknown')&&dataCache.get(key)===entry)entry.until=Date.now()+15000;
+  return result;
 }
 const clean=s=>String(s??'').normalize('NFKC').trim().replace(/\s+/g,' ').slice(0,120);
 const group=s=>/^GPV(?:[1-9]|1[0-2])\.[1-9]$/.test(s);
@@ -54,8 +80,21 @@ if(process.argv[1]&&import.meta.url.endsWith(process.argv[1].replaceAll('\\','/'
  createServer(async(req,res)=>{
   const send=(code,value)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':allowedOrigin,'Vary':'Origin','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value))};
   if(req.method==='GET'&&req.url==='/health')return send(200,{status:'ok'});
+  if(req.method==='POST'&&req.url==='/ukraine-alarm/webhook'){
+    const code=await receiveWebhook(req).catch(()=>400);
+    return send(code,{});
+  }
   if(req.headers.origin!==allowedOrigin)return send(403,{status:'forbidden'});
   if(req.method==='GET'&&req.url==='/official-alert')return send(200,await cachedOfficialAlert());
+  if(req.method==='GET'&&req.url==='/official-alert/status')return send(200,{lastActionIndex:await cachedData('index',15000,()=>officialActionIndex(officialToken))});
+  if(req.method==='GET'&&req.url==='/official-alert/regions')return send(200,{areas:await cachedData('regions',86400000,()=>officialAreas(officialToken))});
+  if(req.method==='GET'&&/^\/official-alert\/(?:history\?|region\?)/.test(req.url)){
+    const url=new URL(req.url,'http://localhost'),area=url.searchParams.get('area'),date=url.searchParams.get('date');
+    if(!isOfficialArea(area)||date&&!/^\d{4}-\d\d-\d\d$/.test(date))return send(400,{status:'invalid'});
+    if(url.pathname.endsWith('/region'))return send(200,await cachedData('region:'+area,30000,()=>readOfficialAlert(officialToken,{area})));
+    // A historical day is global upstream, regardless of the requested local area.
+    return send(200,await cachedData('history:'+area+':'+(date??''),date?300000:60000,()=>officialHistory(officialToken,area,date)));
+  }
   if(req.method==='GET'&&req.url==='/alerts')return send(200,await cachedAlerts());
   if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'});return res.end()}
   if(req.method!=='POST'||req.url!=='/lookup')return send(404,{status:'not_found'});
