@@ -11,6 +11,7 @@ export function parseChannel(html,channel,checkedAt=new Date().toISOString()){
  const blocks=[...html.matchAll(/<div\b[^>]*>/gi)].filter(m=>attributes(m[0]).class?.split(/\s+/).includes('tgme_widget_message_wrap'));
  const posts=blocks.slice(-30).map((m,i,a)=>html.slice(m.index,a[i+1]?.index??html.length));
  const events=[];base.diagnostic.posts=posts.length;
+ let transport=null;
  for(const post of posts){
   const tags=[...post.matchAll(/<div\b[^>]*>/gi)];
   const message=tags.find(m=>{const id=attributes(m[0])['data-post'];return typeof id==='string'&&id.toLowerCase().startsWith(channel.toLowerCase()+'/')&&/^\d+$/.test(id.slice(channel.length+1))});
@@ -22,6 +23,13 @@ export function parseChannel(html,channel,checkedAt=new Date().toISOString()){
   if(!id||!raw||!Number.isFinite(stamp)||stamp>checked)continue;
   base.diagnostic.dated++;
   const text=decode(raw).replace(/^[🔴🟢❗️\s]+/u,'').trim();
+  if(channel==='ewayod'){
+   if(/трамва|тролейбус|автобус|маршрут/iu.test(text)&&/затрим|перекрит|обмеж|змін|призупин|віднов/iu.test(text)&&(!transport||stamp>Date.parse(transport.at))){
+    const routes=[...text.matchAll(/(?:маршрут[ауів]*|трамва[йяю]|тролейбус[ау]?|автобус[ау]?)\s*(?:№\s*)?(\d{1,3}[А-ЯІA-Z]?)\b/giu)].map(match=>match[1].toUpperCase());
+    transport={at:new Date(stamp).toISOString(),routes:[...new Set(routes)].slice(0,6)};
+   }
+   continue;
+  }
   let m=text.match(/^(Одеська область|Одеський район|Одеса|м\. Одеса)\s*[-–—:]\s*(повітряна тривога|відбій повітряної тривоги)[!.\s]*$/i);
   if(!m&&!MUNICIPAL.has(channel)){
    const reversed=text.match(/^(повітряна тривога|відбій повітряної тривоги)\s*[-–—:]\s*(Одеська область|Одеський район|Одеса|м\. Одеса)[!.\s]*$/i);
@@ -35,7 +43,7 @@ export function parseChannel(html,channel,checkedAt=new Date().toISOString()){
  base.diagnostic.matched=events.length;
  events.sort((a,b)=>Date.parse(b.at)-Date.parse(a.at));
  const notices=['city','district','oblast'].map(scope=>events.find(e=>e.scope===scope)).filter(Boolean);
- return {...base,status:events.length?'available':base.diagnostic.dated?'no_recent_signal':'unavailable',last:events[0]||null,notices};
+ return {...base,status:events.length||transport?'available':base.diagnostic.dated?'no_recent_signal':'unavailable',last:events[0]||null,notices,...(transport?{transport}:{})};
 }
 export async function readAlerts(request=fetch){
  const checkedAt=new Date().toISOString();
@@ -48,5 +56,6 @@ export async function readAlerts(request=fetch){
  }));
  const checked=Date.now();
  const reported=channels.filter(channel=>channel.notices.some(notice=>notice.kind==='alert'&&checked-Date.parse(notice.at)<1200000)).length;
- return {status:'informational',checkedAt:new Date(checked).toISOString(),channels,summary:{checked:channels.filter(channel=>channel.status!=='unavailable').length,reported}};
+ const transport=channels.find(channel=>channel.channel==='ewayod')?.transport;
+ return {status:'informational',checkedAt:new Date(checked).toISOString(),channels,summary:{checked:channels.filter(channel=>channel.status!=='unavailable').length,reported,transport:transport&&checked-Date.parse(transport.at)<3600000?transport:null}};
 }
