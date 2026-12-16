@@ -25,7 +25,7 @@ const receiveWebhook=createAlertWebhook(event=>{
   officialCache.at=0;
 });
 async function cachedOfficialAlert() {
-  if (officialCache.value && Date.now() - officialCache.at < 30000) return officialCache.value;
+  if (officialCache.value && Date.now() - officialCache.at < 60000) return officialCache.value;
   if (!officialCache.pending) {
     const version=alertVersion;
     officialCache.pending = readOfficialAlert(officialToken).then(payload => {

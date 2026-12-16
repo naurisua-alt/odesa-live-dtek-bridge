@@ -7,14 +7,23 @@ const areas = [
 const regionTypes = new Map(areas);
 const unknown = {status: 'unknown', source: 'Ukraine Alarm', scope: 'Odesa oblast', checkedAt: null, activeAreaIds: []};
 export const isOfficialArea = id => regionTypes.has(id);
+let blockedUntil=0;
 
-export function providerRequest(token, path, request = fetch, options = {}) {
+export async function providerRequest(token, path, request = fetch, options = {}) {
   if (!token?.trim()) throw new Error('missing_token');
-  return request('https://api.ukrainealarm.com/api/v3' + path, {
+  if (request===fetch&&Date.now()<blockedUntil) throw new Error('provider_backoff');
+  const response=await request('https://api.ukrainealarm.com/api/v3' + path, {
     ...options,
     headers: {Authorization: token.trim(), Accept: 'application/json', ...options.headers},
     redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000),
   });
+  if(request===fetch&&response.status===429){
+    const retry=response.headers.get('retry-after');
+    const delay=retry&&/^\d+$/.test(retry)?Number(retry)*1000:Date.parse(retry)-Date.now();
+    blockedUntil=Date.now()+Math.max(60000,Number.isFinite(delay)?delay:0);
+    console.warn('Ukraine Alarm request limit reached; backing off.');
+  }
+  return response;
 }
 
 export async function readOfficialAlert(token, {request = fetch, now = Date.now, area = null} = {}) {
