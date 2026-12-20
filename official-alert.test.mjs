@@ -4,7 +4,7 @@ import {readOfficialAlert} from './official-alert.mjs';
 
 const now = () => Date.parse('2026-12-16T12:00:00Z');
 const at = '2026-12-16T10:00:00Z';
-const air = (regionId, regionType) => ({regionId, regionType, type: 'AIR', lastUpdate: at});
+const air = (regionId, regionType, extra = {}) => ({regionId, regionType, type: 'AIR', lastUpdate: at, ...extra});
 const read = rows => readOfficialAlert('test-token', {
   now,
   request: async (url, {headers}) => {
@@ -29,4 +29,27 @@ test('an empty feed is a report, while unusable responses grant no status', asyn
   assert.equal((await read([{activeAlerts: [air('964', 'District')]}])).status, 'unknown');
   assert.equal((await read([{activeAlerts: null}])).checkedAt, null);
   assert.equal((await readOfficialAlert('')).status, 'unknown');
+});
+
+test('parses Ukraine Alarm v3 Yellow, Red, and elevated non-AIR threat levels per area and overall', async () => {
+  const mixed = await read([{
+    activeAlerts: [
+      air('964', 'Community', {activeAlertLevels: [{alertLevel: 'Yellow', createdAt: at}]}),
+      {regionId: '105', regionType: 'District', type: 'ARTILLERY', lastUpdate: at, activeAlertLevels: [{alertLevel: 'Red', createdAt: at}]},
+    ],
+  }]);
+  assert.equal(mixed.status, 'alert');
+  assert.equal(mixed.alertLevel, 'red');
+  assert.equal(mixed.elevated, true);
+  assert.deepEqual(mixed.alertTypes, ['AIR', 'ARTILLERY']);
+  assert.equal(mixed.alertLevelByArea['964'], 'yellow');
+  assert.equal(mixed.elevatedByArea['964'], false);
+  assert.equal(mixed.alertLevelByArea['105'], 'red');
+  assert.equal(mixed.elevatedByArea['105'], true);
+
+  const yellowOnly = await read([{
+    activeAlerts: [air('964', 'Community', {activeAlertLevels: [{alertLevel: 'Yellow', createdAt: at}]})],
+  }]);
+  assert.equal(yellowOnly.alertLevel, 'yellow');
+  assert.equal(yellowOnly.elevated, false);
 });
