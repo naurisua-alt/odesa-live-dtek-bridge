@@ -1,4 +1,19 @@
 // AlarmMap history is a secondary statistics source, never a live alert or push signal.
+import https from 'node:https';
+
+export function requestAlarmMap(url,{headers={}}={}){
+  return new Promise((resolve,reject)=>{
+    const req=https.request(url,{method:'GET',headers,timeout:8000},res=>{
+      const chunks=[];let size=0;
+      res.on('data',chunk=>{size+=chunk.length;if(size>2_000_000){req.destroy(new Error('oversized_response'));return}chunks.push(chunk)});
+      res.on('end',()=>resolve({ok:res.statusCode>=200&&res.statusCode<300,status:res.statusCode,headers:{get:name=>res.headers[name.toLowerCase()]??null},text:async()=>Buffer.concat(chunks).toString('utf8')}));
+      res.on('error',reject);
+    });
+    req.on('timeout',()=>req.destroy(new Error('upstream_timeout')));
+    req.on('error',reject);
+    req.end();
+  });
+}
 export const AREA_CODES=Object.freeze({
   '104':'UA51100000000095786', // Odeskyi raion
   '100':'UA51020000000097683', // Berezivskyi raion
@@ -13,7 +28,7 @@ const TTL_MS=30*60_000,STALE_MS=6*60*60_000;
 const clock=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Kyiv',year:'numeric',month:'2-digit',day:'2-digit'});
 const isoDay=stamp=>{const p=Object.fromEntries(clock.formatToParts(stamp).map(x=>[x.type,x.value]));return `${p.year}-${p.month}-${p.day}`};
 export function alarmMapWindow(now=Date.now()){
-  const today=isoDay(now),start=new Date(Date.parse(today+'T00:00:00Z')-31*86400000).toISOString().slice(0,10);
+  const today=isoDay(now),start=new Date(Date.parse(today+'T00:00:00Z')-30*86400000).toISOString().slice(0,10);
   return {start,end:today};
 }
 export function normalizeAlarmMap(payload,code,now=Date.now()){
@@ -28,7 +43,7 @@ export function normalizeAlarmMap(payload,code,now=Date.now()){
   }
   return payload.total>0&&!events.length?null:events;
 }
-export function createAlarmMapHistory({key,request=fetch,now=Date.now}={}){
+export function createAlarmMapHistory({key,request=requestAlarmMap,now=Date.now}={}){
   const token=String(key||'').trim(),cache=new Map(),inflight=new Map();
   let nextRequestAt=0,queue=Promise.resolve(),backoffUntil=0,lastHttpStatus=null,lastError=null;
   const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));

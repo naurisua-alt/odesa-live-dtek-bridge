@@ -1,8 +1,8 @@
 import http from 'node:http';
 import {pathToFileURL} from 'node:url';
-import {createAlarmMapHistory} from './source.mjs';
+import {createAlarmMapHistory,requestAlarmMap} from './source.mjs';
 
-export function createAlarmMapServer({key=process.env.ALARMMAP_API_KEY||'',origin='https://odesa-live.web.app',request=fetch,now=Date.now}={}){
+export function createAlarmMapServer({key=process.env.ALARMMAP_API_KEY||'',origin='https://odesa-live.web.app',request=requestAlarmMap,now=Date.now}={}){
   const provider=createAlarmMapHistory({key,request,now});
   return http.createServer(async(req,res)=>{
     const allowed=req.headers.origin===origin;
