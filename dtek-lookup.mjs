@@ -1,4 +1,5 @@
 import {createServer} from 'node:http';
+import {createHmac} from 'node:crypto';
 import {SOURCE, readDtekGroups} from './dtek-public.mjs';
 import {readAlerts} from './alerts.mjs';
 import {readOfficialAlert, officialActionIndex, officialAreas, officialHistory, isOfficialArea} from './official-alert.mjs';
@@ -17,21 +18,38 @@ let officialCache = {at: 0, value: null, pending: null};
 const officialToken=process.env.UKRAINE_ALARM_TOKEN;
 const recentEvents=new Map();
 let alertVersion=0;
-const receiveWebhook=createAlertWebhook(event=>{
+export function signedTriggerHint(event,secret,now=Date.now()){
+  const body=JSON.stringify({id:event.id,created:new Date(event.created).toISOString()});
+  const stamp=String(now);
+  return {body,headers:{'Content-Type':'application/json','x-odesa-timestamp':stamp,
+    'x-odesa-signature':'sha256='+createHmac('sha256',secret).update(stamp+'.'+body).digest('hex')}};
+}
+async function wakePushDispatcher(event){
+  const url=process.env.ALERT_TRIGGER_URL,secret=process.env.ALERT_TRIGGER_SECRET;
+  if(!url||!secret)return;
+  const {body,headers}=signedTriggerHint(event,secret);
+  try{
+    const result=await fetch(url,{method:'POST',headers,body,signal:AbortSignal.timeout(5000)});
+    if(!result.ok)console.warn('Alert dispatcher wake unavailable: HTTP '+result.status);
+  }catch{console.warn('Alert dispatcher wake unavailable')}
+}
+const receiveWebhook=createAlertWebhook(async event=>{
   const previous=recentEvents.get(event.id);
   if(previous&&previous.created>=event.created)return;
   recentEvents.set(event.id,event);
   alertVersion++;
   officialCache.at=0;
+  officialCache.pending=null;
+  await wakePushDispatcher(event);
 });
 async function cachedOfficialAlert() {
-  if (officialCache.value && Date.now() - officialCache.at < 60000) return officialCache.value;
+  if (officialCache.value && Date.now() - officialCache.at < (officialCache.value.status==='unknown'?5000:60000)) return officialCache.value;
   if (!officialCache.pending) {
     const version=alertVersion;
     officialCache.pending = readOfficialAlert(officialToken).then(payload => {
-      const recent=[...recentEvents.values()].filter(event=>Date.now()-event.created<180000);
+      const recent=[...recentEvents.values()].filter(event=>Date.now()-event.created<600000);
       const value={...payload,clears:recent.filter(event=>event.cleared&&!payload.activeAreaIds.includes(event.id)).map(event=>({id:event.id,at:new Date(event.created).toISOString()}))};
-      officialCache = {at: version===alertVersion?Date.now():0, value, pending: null};
+      if(version===alertVersion)officialCache = {at:Date.now(),value,pending:null};
       return value;
     });
   }
