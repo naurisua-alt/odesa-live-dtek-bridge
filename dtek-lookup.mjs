@@ -2,6 +2,7 @@ import {createServer} from 'node:http';
 import {createHmac} from 'node:crypto';
 import {SOURCE, readDtekGroups} from './dtek-public.mjs';
 import {readAlerts} from './alerts.mjs';
+import {readPublicTransportNotices} from './transport-notification-feed.mjs';
 import {readOfficialAlert, officialActionIndex, officialAreas, officialHistory, isOfficialArea} from './official-alert.mjs';
 import {createAlertWebhook} from './alert-webhook.mjs';
 
@@ -115,6 +116,7 @@ if(process.argv[1]&&import.meta.url.endsWith(process.argv[1].replaceAll('\\','/'
     return send(200,await cachedData('history:'+area+':'+(date??''),date?300000:60000,()=>officialHistory(officialToken,area,date)));
   }
   if(req.method==='GET'&&req.url==='/alerts')return send(200,await cachedAlerts());
+  if(req.method==='GET'&&req.url==='/transport-notices')return send(200,await cachedData('transport-notices',90000,()=>readPublicTransportNotices()));
   if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'});return res.end()}
   if(req.method!=='POST'||req.url!=='/lookup')return send(404,{status:'not_found'});
   const ip=req.socket.remoteAddress||'unknown',now=Date.now(),v=limit.get(ip)||{count:0,at:now};if(now-v.at>3600000){v.count=0;v.at=now}if(++v.count>30)return send(429,{status:'rate_limited'});limit.set(ip,v);
