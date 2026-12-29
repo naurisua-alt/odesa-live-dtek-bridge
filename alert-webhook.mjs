@@ -28,14 +28,21 @@ export function createAlertWebhook(onEvent, {key = publicKey, now = Date.now} = 
     if (!verify('RSA-SHA256',signed,key,Buffer.from(signature,'base64'))) return 401;
     let event;
     try {event=JSON.parse(body.toString('utf8'))} catch {return 400}
+    const CIVIL_ALERT_TYPES=new Set(['AIR','ARTILLERY','URBAN_FIGHTS','CHEMICAL','NUCLEAR']);
     const id=String(event?.regionId), created=Date.parse(event?.createdAt);
-    if (!isOfficialArea(id) || event?.alarmType!=='AIR') return 204;
-    if (!Number.isFinite(created) || created>checked+30000 || checked-created>=windowMs || !Array.isArray(event.activeAlertLevels)) return 400;
+    if (!isOfficialArea(id) || !CIVIL_ALERT_TYPES.has(event?.alarmType)) return 204;
+    if (!Number.isFinite(created) || created>checked+30000 || checked-created>=windowMs || (event.activeAlertLevels!=null && !Array.isArray(event.activeAlertLevels))) return 400;
     for (const [hash,expires] of seen) if (expires<=checked) seen.delete(hash);
     const hash=createHash('sha256').update(body).digest('hex');
     if (seen.has(hash)) return 204;
     if (seen.size>=4096) return 503;
-    await onEvent({id,created,active:event.activeAlertLevels.length>0,cleared:event.activeAlertLevels.length===0&&event.status?.toUpperCase()==='DEACTIVATE'});
+    const levels=Array.isArray(event.activeAlertLevels)?event.activeAlertLevels:[];
+    const parsedLevels=levels.map(entry=>typeof entry?.alertLevel==='string'?entry.alertLevel.trim().toLowerCase():'').filter(l=>l==='red'||l==='yellow');
+    const upperStatus=String(event.status||'').toUpperCase();
+    const isActive=levels.length>0||(event.activeAlertLevels==null&&upperStatus!=='DEACTIVATE');
+    const isCleared=levels.length===0&&upperStatus==='DEACTIVATE';
+    const alertLevel=parsedLevels.includes('red')?'red':parsedLevels.includes('yellow')?'yellow':(event.alarmType!=='AIR'?'elevated':'standard');
+    await onEvent({id,created,active:isActive&&!isCleared,cleared:isCleared,alarmType:event.alarmType,alertLevel});
     seen.set(hash,checked+windowMs);
     return 204;
   };

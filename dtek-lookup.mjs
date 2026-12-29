@@ -7,6 +7,9 @@ import {readOfficialAlert, officialActionIndex, officialAreas, officialHistory, 
 import {createAlertWebhook} from './alert-webhook.mjs';
 
 const allowedOrigin='https://odesa-live.web.app';
+const allowedOrigins=new Set([allowedOrigin,'https://odesa-live.firebaseapp.com']);
+const AREA_ORDER=['964','104','100','102','105','101','99','103','18'];
+const ELEVATED_TYPES=new Set(['ARTILLERY','URBAN_FIGHTS','CHEMICAL','NUCLEAR']);
 const limit=new Map();
 let daily={at:Date.now(),count:0};
 let alertCache={at:0,value:null,pending:null};
@@ -16,43 +19,121 @@ async function cachedAlerts(){
   return alertCache.pending;
 }
 let officialCache = {at: 0, value: null, pending: null};
+let lastGoodOfficial = null;
 const officialToken=process.env.UKRAINE_ALARM_TOKEN;
 const recentEvents=new Map();
 let alertVersion=0;
 export function signedTriggerHint(event,secret,now=Date.now()){
-  const body=JSON.stringify({id:event.id,created:new Date(event.created).toISOString()});
+  const payload={
+    id:event.id,
+    created:new Date(event.created).toISOString(),
+    ...(typeof event.active==='boolean'?{active:event.active}:{}),
+    ...(typeof event.cleared==='boolean'?{cleared:event.cleared}:{}),
+    ...(typeof event.alarmType==='string'&&event.alarmType?{alarmType:event.alarmType}:{}),
+    ...(typeof event.alertLevel==='string'&&event.alertLevel?{alertLevel:event.alertLevel}:{}),
+  };
+  const body=JSON.stringify(payload);
   const stamp=String(now);
   return {body,headers:{'Content-Type':'application/json','x-odesa-timestamp':stamp,
     'x-odesa-signature':'sha256='+createHmac('sha256',secret).update(stamp+'.'+body).digest('hex')}};
+}
+export function overlayWebhookEvents(basePayload,events,now=Date.now()){
+  const freshEvents=[...events].filter(ev=>ev&&isOfficialArea(ev.id)&&Number.isFinite(ev.created)&&now-ev.created<180000&&ev.created<=now+30000)
+    .sort((a,b)=>a.created-b.created);
+  const hasUsableBase=basePayload&&['alert','no_active_report'].includes(basePayload.status);
+  if(!hasUsableBase&&!freshEvents.length)return basePayload;
+  const activeSet=new Set(hasUsableBase&&Array.isArray(basePayload.activeAreaIds)?basePayload.activeAreaIds:[]);
+  const startedAt={...(hasUsableBase&&basePayload.startedAt?basePayload.startedAt:{})};
+  const updatedAtByArea={...(hasUsableBase&&basePayload.updatedAtByArea?basePayload.updatedAtByArea:startedAt)};
+  const elevatedAtByArea={...(hasUsableBase&&basePayload.elevatedAtByArea?basePayload.elevatedAtByArea:{})};
+  const typesByArea={...(hasUsableBase&&basePayload.alertTypesByArea?basePayload.alertTypesByArea:{})};
+  const levelByArea={...(hasUsableBase&&basePayload.alertLevelByArea?basePayload.alertLevelByArea:{})};
+  for(const ev of freshEvents){
+    const iso=new Date(Math.min(ev.created,now)).toISOString();
+    if(ev.cleared){
+      activeSet.delete(ev.id);
+      delete startedAt[ev.id];
+      delete updatedAtByArea[ev.id];
+      delete elevatedAtByArea[ev.id];
+      delete typesByArea[ev.id];
+      delete levelByArea[ev.id];
+    }else if(ev.active){
+      const wasActive=activeSet.has(ev.id);
+      activeSet.add(ev.id);
+      if(!wasActive||!startedAt[ev.id])startedAt[ev.id]=iso;
+      updatedAtByArea[ev.id]=iso;
+      const t=ev.alarmType||'AIR';
+      typesByArea[ev.id]=[...new Set([...(Array.isArray(typesByArea[ev.id])?typesByArea[ev.id]:[]),t])];
+      const prevLvl=levelByArea[ev.id]||'standard';
+      const nextLvl=ev.alertLevel==='red'||prevLvl==='red'?'red':(ELEVATED_TYPES.has(t)||typesByArea[ev.id].length>1||ev.alertLevel==='elevated')?'elevated':(ev.alertLevel==='yellow'||prevLvl==='yellow')?'yellow':'standard';
+      levelByArea[ev.id]=nextLvl;
+      if(nextLvl==='red'||nextLvl==='elevated')elevatedAtByArea[ev.id]??=iso;
+    }
+  }
+  const activeAreaIds=AREA_ORDER.filter(id=>activeSet.has(id));
+  const checkedIso=hasUsableBase&&basePayload.checkedAt?basePayload.checkedAt:new Date(now).toISOString();
+  const clears=[...events].filter(ev=>ev?.cleared&&now-ev.created<600000&&!activeSet.has(ev.id)).map(ev=>({id:ev.id,at:new Date(Math.min(ev.created,now)).toISOString()}));
+  if(!activeAreaIds.length){
+    return {status:'no_active_report',source:'Ukraine Alarm',scope:'Odesa oblast',checkedAt:checkedIso,activeAreaIds:[],startedAt:{},clears};
+  }
+  const alertTypesByArea={},alertLevelByArea={},elevatedByArea={};
+  for(const id of activeAreaIds){
+    const ts=Array.isArray(typesByArea[id])&&typesByArea[id].length?typesByArea[id]:['AIR'];
+    const lvl=levelByArea[id]||'standard';
+    const elev=lvl==='red'||lvl==='elevated'||ts.some(t=>ELEVATED_TYPES.has(t))||ts.length>1;
+    alertTypesByArea[id]=ts;
+    alertLevelByArea[id]=elev&&lvl!=='red'?'elevated':lvl;
+    elevatedByArea[id]=elev;
+    startedAt[id]??=checkedIso;
+    updatedAtByArea[id]??=startedAt[id];
+  }
+  const allTypes=[...new Set(activeAreaIds.flatMap(id=>alertTypesByArea[id]))];
+  const allLevels=activeAreaIds.map(id=>alertLevelByArea[id]);
+  const overallLevel=allLevels.includes('red')?'red':(allLevels.includes('elevated')||allTypes.some(t=>ELEVATED_TYPES.has(t))||allTypes.length>1)?'elevated':allLevels.includes('yellow')?'yellow':'standard';
+  const overallElevated=overallLevel==='red'||overallLevel==='elevated';
+  return {
+    status:'alert',source:'Ukraine Alarm',scope:'Odesa oblast',checkedAt:checkedIso,
+    activeAreaIds,startedAt,updatedAtByArea,elevatedAtByArea,
+    alertTypes:allTypes,alertLevel:overallLevel,elevated:overallElevated,
+    alertTypesByArea,alertLevelByArea,elevatedByArea,clears
+  };
 }
 async function wakePushDispatcher(event){
   const url=process.env.ALERT_TRIGGER_URL,secret=process.env.ALERT_TRIGGER_SECRET;
   if(!url||!secret)return;
   const {body,headers}=signedTriggerHint(event,secret);
   try{
-    const result=await fetch(url,{method:'POST',headers,body,signal:AbortSignal.timeout(5000)});
+    const result=await fetch(url,{method:'POST',headers,body,signal:AbortSignal.timeout(8000)});
     if(!result.ok)console.warn('Alert dispatcher wake unavailable: HTTP '+result.status);
   }catch{console.warn('Alert dispatcher wake unavailable')}
 }
 const receiveWebhook=createAlertWebhook(async event=>{
   const previous=recentEvents.get(event.id);
-  if(previous&&previous.created>=event.created)return;
+  if(previous&&previous.created>event.created)return;
   recentEvents.set(event.id,event);
   alertVersion++;
-  officialCache.at=0;
-  officialCache.pending=null;
+  if(lastGoodOfficial&&Date.now()-lastGoodOfficial.at<300000){
+    const instant=overlayWebhookEvents({...lastGoodOfficial.value,checkedAt:new Date().toISOString()},recentEvents.values(),Date.now());
+    officialCache={at:Date.now(),value:instant,pending:null};
+    lastGoodOfficial={at:Date.now(),value:instant};
+  }else{
+    officialCache.at=0;
+    officialCache.pending=null;
+  }
   await wakePushDispatcher(event);
 });
 async function cachedOfficialAlert() {
-  if (officialCache.value && Date.now() - officialCache.at < (officialCache.value.status==='unknown'?5000:60000)) return officialCache.value;
+  if (officialCache.value && Date.now() - officialCache.at < (officialCache.value.status==='unknown'?5000:150000)) return officialCache.value;
   if (!officialCache.pending) {
     const version=alertVersion;
     officialCache.pending = readOfficialAlert(officialToken).then(payload => {
-      const recent=[...recentEvents.values()].filter(event=>Date.now()-event.created<600000);
-      const value={...payload,clears:recent.filter(event=>event.cleared&&!payload.activeAreaIds.includes(event.id)).map(event=>({id:event.id,at:new Date(event.created).toISOString()}))};
-      if(version===alertVersion)officialCache = {at:Date.now(),value,pending:null};
+      const now=Date.now();
+      const base=payload&&payload.status!=='unknown'?payload:(lastGoodOfficial&&now-lastGoodOfficial.at<300000?{...lastGoodOfficial.value,checkedAt:new Date(now).toISOString()}:payload);
+      const value=overlayWebhookEvents(base,recentEvents.values(),now);
+      if(value&&value.status!=='unknown')lastGoodOfficial={at:now,value};
+      if(version===alertVersion)officialCache = {at:now,value,pending:null};
       return value;
-    });
+    }).finally(()=>{if(officialCache.pending)officialCache.pending=null;});
   }
   return officialCache.pending;
 }
@@ -97,14 +178,15 @@ export async function lookupDtek(street,house,request=fetch){
 if(process.argv[1]&&import.meta.url.endsWith(process.argv[1].replaceAll('\\','/'))){
  const port=Number(process.env.PORT||8789);
  createServer(async(req,res)=>{
-  const send=(code,value)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':allowedOrigin,'Vary':'Origin','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value))};
+  const reqOrigin=allowedOrigins.has(req.headers.origin)?req.headers.origin:allowedOrigin;
+  const send=(code,value)=>{res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store','Access-Control-Allow-Origin':reqOrigin,'Vary':'Origin','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(value))};
   if(req.method==='GET'&&req.url==='/health')return send(200,{status:'ok'});
   if(req.method==='POST'&&req.url==='/ukraine-alarm/webhook'){
     const code=await receiveWebhook(req).catch(()=>400);
     return send(code,{});
   }
-  if(req.headers.origin!==allowedOrigin)return send(403,{status:'forbidden'});
-  if(req.method==='GET'&&req.url==='/official-alert')return send(200,await cachedOfficialAlert());
+  if(!allowedOrigins.has(req.headers.origin))return send(403,{status:'forbidden'});
+  if(req.method==='GET'&&(req.url==='/official-alert'||req.url==='/official-alert?fresh=1'))return send(200,await cachedOfficialAlert());
   if(req.method==='GET'&&req.url==='/dtek-groups')return send(200,await cachedData('power-groups',120000,()=>readDtekGroups()));
   if(req.method==='GET'&&req.url==='/official-alert/status')return send(200,{lastActionIndex:await cachedData('index',15000,()=>officialActionIndex(officialToken))});
   if(req.method==='GET'&&req.url==='/official-alert/regions')return send(200,{areas:await cachedData('regions',86400000,()=>officialAreas(officialToken))});
@@ -117,7 +199,7 @@ if(process.argv[1]&&import.meta.url.endsWith(process.argv[1].replaceAll('\\','/'
   }
   if(req.method==='GET'&&req.url==='/alerts')return send(200,await cachedAlerts());
   if(req.method==='GET'&&req.url==='/transport-notices')return send(200,await cachedData('transport-notices',90000,()=>readPublicTransportNotices()));
-  if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Origin':allowedOrigin,'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'});return res.end()}
+  if(req.method==='OPTIONS'){res.writeHead(204,{'Access-Control-Allow-Origin':reqOrigin,'Vary':'Origin','Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'});return res.end()}
   if(req.method!=='POST'||req.url!=='/lookup')return send(404,{status:'not_found'});
   const ip=req.socket.remoteAddress||'unknown',now=Date.now(),v=limit.get(ip)||{count:0,at:now};if(now-v.at>3600000){v.count=0;v.at=now}if(++v.count>30)return send(429,{status:'rate_limited'});limit.set(ip,v);
   if(now-daily.at>86400000)daily={at:now,count:0};if(++daily.count>120)return send(429,{status:'daily_limit'});

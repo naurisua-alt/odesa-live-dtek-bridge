@@ -47,31 +47,49 @@ export async function readOfficialAlert(token, {request = fetch, now = Date.now,
     if (!response.ok) return unknown;
     const rows = await response.json();
     const checked = now();
-    if (!Array.isArray(rows) || (area && !rows.some(row => row?.regionId === area))) return unknown;
+    if (!Array.isArray(rows) || (area && !rows.some(row => String(row?.regionId ?? '') === area))) return unknown;
     const active = new Map();
+    const updated = new Map();
+    const elevatedSince = new Map();
     const typesByArea = new Map();
     const levelsByArea = new Map();
     for (const row of rows) {
       if (!Array.isArray(row?.activeAlerts)) return unknown;
       for (const alert of row.activeAlerts) {
-        if (!CIVIL_ALERT_TYPES.has(alert?.type) || !regionTypes.has(alert.regionId)) continue;
+        const areaId = alert?.regionId == null ? '' : String(alert.regionId);
+        if (!CIVIL_ALERT_TYPES.has(alert?.type) || !regionTypes.has(areaId)) continue;
         const started = Date.parse(alert.lastUpdate);
-        if (alert.regionType !== regionTypes.get(alert.regionId) || !Number.isFinite(started) || started > checked) return unknown;
+        if (alert.regionType !== regionTypes.get(areaId) || !Number.isFinite(started) || started > checked + 15000) return unknown;
+        const safeStarted = Math.min(started, checked);
         const levelEntries = Array.isArray(alert.activeAlertLevels) ? alert.activeAlertLevels : [];
-        const published = levelEntries.map(level => Date.parse(level?.createdAt)).filter(at => Number.isFinite(at) && at <= checked);
-        const since = Math.min(...published);
-        active.set(alert.regionId, Math.min(active.get(alert.regionId) ?? Infinity, since));
-        if (!typesByArea.has(alert.regionId)) typesByArea.set(alert.regionId, new Set());
-        typesByArea.get(alert.regionId).add(alert.type);
-        if (!levelsByArea.has(alert.regionId)) levelsByArea.set(alert.regionId, new Set());
+        const published = levelEntries.map(level => Date.parse(level?.createdAt)).filter(at => Number.isFinite(at) && at <= checked + 15000).map(at => Math.min(at, checked));
+        const since = Math.min(safeStarted, ...(published.length ? published : [safeStarted]));
+        const latestUpdate = Math.max(safeStarted, ...(published.length ? published : [safeStarted]));
+        active.set(areaId, Math.min(active.get(areaId) ?? Infinity, since));
+        updated.set(areaId, Math.max(updated.get(areaId) ?? 0, latestUpdate));
+        if (ELEVATED_ALERT_TYPES.has(alert.type)) {
+          elevatedSince.set(areaId, Math.min(elevatedSince.get(areaId) ?? Infinity, safeStarted));
+        }
+        if (!typesByArea.has(areaId)) typesByArea.set(areaId, new Set());
+        typesByArea.get(areaId).add(alert.type);
+        if (!levelsByArea.has(areaId)) levelsByArea.set(areaId, new Set());
         for (const entry of levelEntries) {
           const level = typeof entry?.alertLevel === 'string' ? entry.alertLevel.trim().toLowerCase() : '';
-          if (level === 'red' || level === 'yellow') levelsByArea.get(alert.regionId).add(level);
+          if (level === 'red' || level === 'yellow') {
+            levelsByArea.get(areaId).add(level);
+            if (level === 'red') {
+              const lvlAt = Date.parse(entry?.createdAt);
+              const safeLvlAt = Number.isFinite(lvlAt) && lvlAt <= checked + 15000 ? Math.min(lvlAt, checked) : safeStarted;
+              elevatedSince.set(areaId, Math.min(elevatedSince.get(areaId) ?? Infinity, safeLvlAt));
+            }
+          }
         }
       }
     }
     const activeAreaIds = areas.map(([id]) => id).filter(id => active.has(id));
     const startedAt = Object.fromEntries([...active].filter(([, at]) => Number.isFinite(at)).map(([id, at]) => [id, new Date(at).toISOString()]));
+    const updatedAtByArea = Object.fromEntries([...updated].filter(([, at]) => Number.isFinite(at) && at > 0).map(([id, at]) => [id, new Date(at).toISOString()]));
+    const elevatedAtByArea = Object.fromEntries([...elevatedSince].filter(([, at]) => Number.isFinite(at)).map(([id, at]) => [id, new Date(at).toISOString()]));
     if (!activeAreaIds.length) {
       return {
         ...unknown,
@@ -100,6 +118,8 @@ export async function readOfficialAlert(token, {request = fetch, now = Date.now,
       checkedAt: new Date(checked).toISOString(),
       activeAreaIds,
       startedAt,
+      updatedAtByArea,
+      elevatedAtByArea,
       alertTypes: overall.types,
       alertLevel: overall.alertLevel,
       elevated: overall.elevated,
